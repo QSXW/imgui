@@ -251,7 +251,11 @@ static bool ImGui_ImplMsdfgen_LoaderInit(ImFontAtlas* atlas)
 static void ImGui_ImplMsdfgen_LoaderShutdown(ImFontAtlas* atlas)
 {
     ImGui_ImplMsdfgen_Data* bd = (ImGui_ImplMsdfgen_Data*)atlas->FontLoaderData;
-    IM_ASSERT(bd != nullptr);
+    // LoaderInit() may fail when the dynamic CMsdfgen runtime is absent or a
+    // transitive DLL cannot be resolved.  ImFontAtlas still destroys its
+    // builder in that case, so shutdown must tolerate the unsuccessful init.
+    if (bd == nullptr)
+        return;
     if (bd->Handle)
         DestroyMsdfgenHandle(&bd->Handle);
     IM_DELETE(bd);
@@ -267,7 +271,11 @@ static void ImGui_ImplMsdfgen_LoaderShutdown(ImFontAtlas* atlas)
 static bool ImGui_ImplMsdfgen_FontSrcInit(ImFontAtlas* atlas, ImFontConfig* src)
 {
     ImGui_ImplMsdfgen_Data* bd = (ImGui_ImplMsdfgen_Data*)atlas->FontLoaderData;
-    IM_ASSERT(bd && bd->Handle);
+    // ImFontAtlasBuildInit() cannot propagate LoaderInit() failures. Return a
+    // normal AddFont failure here rather than asserting after a failed DLL
+    // load; the caller can then report the unreadable font and skip merges.
+    if (bd == nullptr || bd->Handle == nullptr)
+        return false;
 
     ImGui_ImplMsdfgen_FontSrcData* bd_font = IM_NEW(ImGui_ImplMsdfgen_FontSrcData);
     IM_ASSERT(src->FontLoaderData == nullptr);
