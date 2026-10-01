@@ -913,8 +913,11 @@ bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
 
     // Render
     ImU32 bg_col = GetColorU32(held ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered);
+    const bool unified_dock_button = g.Style.DockingTabBarUnified && g.CurrentTabBar && (g.CurrentTabBar->Flags & ImGuiTabBarFlags_DockNode);
+    if (unified_dock_button)
+        bg_col = GetColorU32(ImGuiCol_Text, held ? 0.14f : 0.08f);
     if (hovered)
-        window->DrawList->AddRectFilled(bb.Min, bb.Max, bg_col);
+        window->DrawList->AddRectFilled(bb.Min, bb.Max, bg_col, unified_dock_button ? ImMin(g.Style.TabRounding * 0.5f, g.FontSize * 0.25f) : 0.0f);
     RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
     const ImU32 cross_col = GetColorU32(ImGuiCol_Text);
     const ImVec2 cross_center = bb.GetCenter() - ImVec2(0.5f, 0.5f);
@@ -943,8 +946,11 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     //bool is_dock_menu = (window->DockNodeAsHost && !window->Collapsed);
     ImU32 bg_col = GetColorU32((held && hovered) ? ImGuiCol_ButtonActive : hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button);
     ImU32 text_col = GetColorU32(ImGuiCol_Text);
+    const bool unified_dock_button = dock_node && g.Style.DockingTabBarUnified;
+    if (unified_dock_button)
+        bg_col = GetColorU32(ImGuiCol_Text, held ? 0.14f : 0.08f);
     if (hovered || held)
-        window->DrawList->AddRectFilled(bb.Min, bb.Max, bg_col);
+        window->DrawList->AddRectFilled(bb.Min, bb.Max, bg_col, unified_dock_button ? ImMin(g.Style.TabRounding * 0.5f, g.FontSize * 0.25f) : 0.0f);
     RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
 
     if (dock_node)
@@ -9706,7 +9712,7 @@ bool    ImGui::BeginTabBarEx(ImGuiTabBar* tab_bar, const ImRect& tab_bar_bb, ImG
     tab_bar->PrevTabsContentsHeight = tab_bar->CurrTabsContentsHeight;
     tab_bar->CurrTabsContentsHeight = 0.0f;
     tab_bar->ItemSpacingY = g.Style.ItemSpacing.y;
-    tab_bar->FramePadding = g.Style.FramePadding;
+    tab_bar->FramePadding = (flags & ImGuiTabBarFlags_DockNode) ? GetDockingTabBarPadding() : g.Style.FramePadding;
     tab_bar->TabsActiveCount = 0;
     tab_bar->LastTabItemIdx = -1;
     tab_bar->BeginCount = 1;
@@ -9884,7 +9890,7 @@ static void ImGui::TabBarLayout(ImGuiTabBar* tab_bar)
         // and we cannot wait for the next BeginTabItem() call. We cannot compute this width within TabBarAddTab() because font size depends on the active window.
         const char* tab_name = TabBarGetTabName(tab_bar, tab);
         const bool has_close_button_or_unsaved_marker = (tab->Flags & ImGuiTabItemFlags_NoCloseButton) == 0 || (tab->Flags & ImGuiTabItemFlags_UnsavedDocument);
-        tab->ContentWidth = (tab->RequestedWidth >= 0.0f) ? tab->RequestedWidth : TabItemCalcSize(tab_name, has_close_button_or_unsaved_marker).x;
+        tab->ContentWidth = (tab->RequestedWidth >= 0.0f) ? tab->RequestedWidth : TabItemCalcSize(tab_name, has_close_button_or_unsaved_marker, &tab_bar->FramePadding).x;
         if ((tab->Flags & ImGuiTabItemFlags_Button) == 0)
             tab->ContentWidth = ImMax(tab->ContentWidth, g.Style.TabMinWidthBase);
 
@@ -10303,7 +10309,7 @@ static ImGuiTabItem* ImGui::TabBarScrollingButtons(ImGuiTabBar* tab_bar)
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
 
-    const ImVec2 arrow_button_size(g.FontSize - 2.0f, g.FontSize + g.Style.FramePadding.y * 2.0f);
+    const ImVec2 arrow_button_size(g.FontSize - 2.0f, tab_bar->BarRect.GetHeight());
     const float scrolling_buttons_width = arrow_button_size.x * 2.0f;
 
     const ImVec2 backup_cursor_pos = window->DC.CursorPos;
@@ -10488,6 +10494,8 @@ bool    ImGui::TabItemEx(ImGuiTabBar* tab_bar, const char* label, bool* p_open, 
 
     const ImGuiStyle& style = g.Style;
     const ImGuiID id = TabBarCalcTabID(tab_bar, label, docked_window);
+    if (style.DockingTabBarUnified && (tab_bar->Flags & ImGuiTabBarFlags_DockNode) && !(flags & ImGuiTabItemFlags_Button))
+        flags |= ImGuiTabItemFlags_Unified;
 
     // If the user called us with *p_open == false, we early out and don't render.
     // We make a call to ItemAdd() so that attempts to use a contextual popup menu with an implicit ID won't use an older ID.
@@ -10520,7 +10528,7 @@ bool    ImGui::TabItemEx(ImGuiTabBar* tab_bar, const char* label, bool* p_open, 
     tab_bar->LastTabItemIdx = (ImS16)tab_bar->Tabs.index_from_ptr(tab);
 
     // Calculate tab contents size
-    ImVec2 size = TabItemCalcSize(label, (p_open != NULL) || (flags & ImGuiTabItemFlags_UnsavedDocument));
+    ImVec2 size = TabItemCalcSize(label, (p_open != NULL) || (flags & ImGuiTabItemFlags_UnsavedDocument), &tab_bar->FramePadding);
     tab->RequestedWidth = -1.0f;
     if (g.NextItemData.HasFlags & ImGuiNextItemDataFlags_HasWidth)
         size.x = tab->RequestedWidth = g.NextItemData.Width;
@@ -10604,7 +10612,7 @@ bool    ImGui::TabItemEx(ImGuiTabBar* tab_bar, const char* label, bool* p_open, 
         PushClipRect(ImVec2(ImMax(bb.Min.x, tab_bar->ScrollingRectMinX), bb.Min.y - 1), ImVec2(tab_bar->ScrollingRectMaxX, bb.Max.y), true);
 
     ImVec2 backup_cursor_max_pos = window->DC.CursorMaxPos;
-    ItemSize(bb.GetSize(), style.FramePadding.y);
+    ItemSize(bb.GetSize(), tab_bar->FramePadding.y);
     window->DC.CursorMaxPos = backup_cursor_max_pos;
 
     if (!ItemAdd(bb, id))
@@ -10712,18 +10720,40 @@ bool    ImGui::TabItemEx(ImGuiTabBar* tab_bar, const char* label, bool* p_open, 
     if (is_visible)
     {
         ImDrawList* display_draw_list = window->DrawList;
-        const ImU32 tab_col = GetColorU32((held || hovered) ? ImGuiCol_TabHovered : tab_contents_visible ? (tab_bar_focused ? ImGuiCol_TabSelected : ImGuiCol_TabDimmedSelected) : (tab_bar_focused ? ImGuiCol_Tab : ImGuiCol_TabDimmed));
-        if (hovered)
+        const bool unified_tab = (flags & ImGuiTabItemFlags_Unified) != 0;
+        ImU32 tab_col = GetColorU32((held || hovered) ? ImGuiCol_TabHovered : tab_contents_visible ? (tab_bar_focused ? ImGuiCol_TabSelected : ImGuiCol_TabDimmedSelected) : (tab_bar_focused ? ImGuiCol_Tab : ImGuiCol_TabDimmed));
+        if (unified_tab)
         {
-            TabItemBackground(display_draw_list, bb, flags, tab_col);
+            // Selected tabs share the panel's surface; idle tabs expose the title material.
+            tab_col = tab_contents_visible ? GetColorU32(ImGuiCol_WindowBg) : (held || hovered) ? GetColorU32(ImGuiCol_Text, held ? 0.08f : 0.04f) : 0;
+            const int tab_order = tab_bar->Tabs.index_from_ptr(tab);
+            if (!tab_contents_visible && !held && !hovered && tab_order + 1 < tab_bar->Tabs.Size && tab_bar->Tabs[tab_order + 1].ID != tab_bar->VisibleTabId)
+            {
+                const float separator_inset = bb.GetHeight() * 0.28f;
+                display_draw_list->AddLine(ImVec2(bb.Max.x - 0.5f, bb.Min.y + separator_inset), ImVec2(bb.Max.x - 0.5f, bb.Max.y - separator_inset), GetColorU32(ImGuiCol_Text, 0.10f));
+            }
         }
 
-        TabItemBackground(display_draw_list, bb, flags, tab_col);
-        if (tab_contents_visible && (tab_bar->Flags & ImGuiTabBarFlags_DrawSelectedOverline) && style.TabBarOverlineSize > 0.0f)
+        const ImGuiTabItemFlags background_flags = flags | ((unified_tab && tab_contents_visible) ? ImGuiTabItemFlags_UnifiedSelected : 0);
+        if (hovered && !unified_tab)
+            TabItemBackground(display_draw_list, bb, flags, tab_col);
+        TabItemBackground(display_draw_list, bb, background_flags, tab_col);
+        // Unified tabs use the accent to indicate dock focus, rather than selection alone.
+        if (tab_contents_visible && (tab_bar->Flags & ImGuiTabBarFlags_DrawSelectedOverline) && style.TabBarOverlineSize > 0.0f && (!unified_tab || tab_bar_focused))
         {
             const ImU32 underline_col = GetColorU32(tab_bar_focused ? ImGuiCol_TabSelectedOverline : ImGuiCol_TabDimmedSelectedOverline);
             const float underline_y = bb.Max.y - style.TabBarOverlineSize;
-            display_draw_list->AddRectFilled(ImVec2(bb.Min.x, underline_y), bb.Max, underline_col);
+            if (unified_tab)
+            {
+                const float indicator_width = ImMin(g.FontSize * 2.0f, ImMax(0.0f, bb.GetWidth() - tab_bar->FramePadding.x * 2.0f));
+                const float center_x = bb.GetCenter().x;
+                if (indicator_width > 0.0f)
+                    display_draw_list->AddRectFilled(ImVec2(center_x - indicator_width * 0.5f, underline_y), ImVec2(center_x + indicator_width * 0.5f, bb.Max.y), underline_col, style.TabBarOverlineSize * 0.5f);
+            }
+            else
+            {
+                display_draw_list->AddRectFilled(ImVec2(bb.Min.x, underline_y), bb.Max, underline_col);
+            }
         }
         if (!(tab_bar->Flags & ImGuiTabBarFlags_DockNode))
             RenderNavCursor(bb, id);
@@ -10740,7 +10770,16 @@ bool    ImGui::TabItemEx(ImGuiTabBar* tab_bar, const char* label, bool* p_open, 
         const ImGuiID close_button_id = p_open ? GetIDWithSeed("#CLOSE", NULL, docked_window ? docked_window->ID : id) : 0;
         bool just_closed;
         bool text_clipped;
+        const bool dim_tab_text = unified_tab && !tab_contents_visible && !hovered && !held && (close_button_id == 0 || (g.HoveredId != close_button_id && g.ActiveId != close_button_id));
+        if (dim_tab_text)
+        {
+            ImVec4 text_col = style.Colors[ImGuiCol_Text];
+            text_col.w *= 0.78f;
+            PushStyleColor(ImGuiCol_Text, text_col);
+        }
         TabItemLabelAndCloseButton(display_draw_list, bb, tab_just_unsaved ? (flags & ~ImGuiTabItemFlags_UnsavedDocument) : flags, tab_bar->FramePadding, label, id, close_button_id, tab_contents_visible, &just_closed, &text_clipped);
+        if (dim_tab_text)
+            PopStyleColor();
         if (just_closed && p_open != NULL)
         {
             *p_open = false;
@@ -10799,21 +10838,23 @@ void    ImGui::SetTabItemClosed(const char* label)
     }
 }
 
-ImVec2 ImGui::TabItemCalcSize(const char* label, bool has_close_button_or_unsaved_marker)
+ImVec2 ImGui::TabItemCalcSize(const char* label, bool has_close_button_or_unsaved_marker, const ImVec2* frame_padding)
 {
     ImGuiContext& g = *GImGui;
+    const ImVec2 padding = frame_padding ? *frame_padding : g.Style.FramePadding;
     ImVec2 label_size = CalcTextSize(label, NULL, true);
-    ImVec2 size = ImVec2(label_size.x + g.Style.FramePadding.x, label_size.y + g.Style.FramePadding.y * 2.0f);
+    ImVec2 size = ImVec2(label_size.x + padding.x, label_size.y + padding.y * 2.0f);
     if (has_close_button_or_unsaved_marker)
-        size.x += g.Style.FramePadding.x + (g.Style.ItemInnerSpacing.x + g.FontSize); // We use Y intentionally to fit the close button circle.
+        size.x += padding.x + (g.Style.ItemInnerSpacing.x + g.FontSize); // We use Y intentionally to fit the close button circle.
     else
-        size.x += g.Style.FramePadding.x + 1.0f;
+        size.x += padding.x + 1.0f;
     return ImVec2(ImMin(size.x, TabBarCalcMaxTabWidth()), size.y);
 }
 
 ImVec2 ImGui::TabItemCalcSize(ImGuiWindow* window)
 {
-    return TabItemCalcSize(window->Name, window->HasCloseButton || (window->Flags & ImGuiWindowFlags_UnsavedDocument));
+    const ImVec2 frame_padding = GetDockingTabBarPadding();
+    return TabItemCalcSize(window->Name, window->HasCloseButton || (window->Flags & ImGuiWindowFlags_UnsavedDocument), &frame_padding);
 }
 
 void ImGui::TabItemBackground(ImDrawList* draw_list, const ImRect& bb, ImGuiTabItemFlags flags, ImU32 col)
@@ -10824,6 +10865,18 @@ void ImGui::TabItemBackground(ImDrawList* draw_list, const ImRect& bb, ImGuiTabI
     IM_UNUSED(flags);
     IM_ASSERT(width > 0.0f);
     const float rounding = ImMax(0.0f, ImMin((flags & ImGuiTabItemFlags_Button) ? g.Style.FrameRounding : g.Style.TabRounding, width * 0.5f - 1.0f));
+    if (flags & ImGuiTabItemFlags_Unified)
+    {
+        if ((col & IM_COL32_A_MASK) == 0)
+            return;
+        const bool selected = (flags & ImGuiTabItemFlags_UnifiedSelected) != 0;
+        const float inset_y = ImMin(g.Style.DockingTabBarPadding.y * 0.25f, bb.GetHeight() * 0.1f);
+        const ImVec2 tab_min(bb.Min.x, bb.Min.y + inset_y);
+        const ImVec2 tab_max(bb.Max.x, bb.Max.y - (selected ? 0.0f : inset_y));
+        const ImDrawFlags rounding_flags = selected ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersAll;
+        draw_list->AddRectFilled(tab_min, tab_max, col, rounding, rounding_flags);
+        return;
+    }
     const float y1 = bb.Min.y + 1.0f;
     const float y2 = bb.Max.y - g.Style.TabBarBorderSize;
     draw_list->PathLineTo(ImVec2(bb.Min.x, y2));
@@ -10866,6 +10919,8 @@ void ImGui::TabItemLabelAndCloseButton(ImDrawList* draw_list, const ImRect& bb, 
 
     // Render text label (with clipping + alpha gradient) + unsaved marker
     ImRect text_ellipsis_clip_bb(bb.Min.x + frame_padding.x, bb.Min.y + frame_padding.y, bb.Max.x - frame_padding.x, bb.Max.y);
+    if (flags & ImGuiTabItemFlags_Unified)
+        text_ellipsis_clip_bb.Max.y -= frame_padding.y;
 
     // Return clipped state ignoring the close button
     if (out_text_clipped)
@@ -10919,21 +10974,32 @@ void ImGui::TabItemLabelAndCloseButton(ImDrawList* draw_list, const ImRect& bb, 
     float ellipsis_max_x = text_ellipsis_clip_bb.Max.x;
     if (close_button_visible || unsaved_marker_visible)
     {
-        const bool visible_without_hover = unsaved_marker_visible || (is_contents_visible ? g.Style.TabCloseButtonMinWidthSelected : g.Style.TabCloseButtonMinWidthUnselected) < 0.0f;
-        if (visible_without_hover)
+        if (flags & ImGuiTabItemFlags_Unified)
         {
-            text_ellipsis_clip_bb.Max.x -= button_sz * 0.90f;
-            ellipsis_max_x -= button_sz * 0.90f;
+            // Keep the ellipsis and glyphs clear of the close button, including on hover.
+            text_ellipsis_clip_bb.Max.x = ImMax(text_ellipsis_clip_bb.Min.x, button_pos.x - g.Style.ItemInnerSpacing.x);
+            ellipsis_max_x = text_ellipsis_clip_bb.Max.x;
+            if (out_text_clipped)
+                *out_text_clipped = (text_ellipsis_clip_bb.Min.x + label_size.x) > text_ellipsis_clip_bb.Max.x;
         }
         else
         {
-            text_ellipsis_clip_bb.Max.x -= button_sz * 1.00f;
+            const bool visible_without_hover = unsaved_marker_visible || (is_contents_visible ? g.Style.TabCloseButtonMinWidthSelected : g.Style.TabCloseButtonMinWidthUnselected) < 0.0f;
+            if (visible_without_hover)
+            {
+                text_ellipsis_clip_bb.Max.x -= button_sz * 0.90f;
+                ellipsis_max_x -= button_sz * 0.90f;
+            }
+            else
+            {
+                text_ellipsis_clip_bb.Max.x -= button_sz * 1.00f;
+            }
         }
     }
     LogSetNextTextDecoration("/", "\\");
     RenderTextEllipsis(draw_list, text_ellipsis_clip_bb.Min, text_ellipsis_clip_bb.Max, ellipsis_max_x, label, NULL, &label_size);
 
-    if (is_contents_visible)
+    if (is_contents_visible && !(flags & ImGuiTabItemFlags_Unified))
 	{
 		ImVec2 lightBarMin = {text_ellipsis_clip_bb.Min.x - 4, text_ellipsis_clip_bb.Max.y - 2.2f};
 		ImVec2 lightBarMax = {text_ellipsis_clip_bb.Max.x + 4, text_ellipsis_clip_bb.Max.y};
