@@ -10738,22 +10738,16 @@ bool    ImGui::TabItemEx(ImGuiTabBar* tab_bar, const char* label, bool* p_open, 
         if (hovered && !unified_tab)
             TabItemBackground(display_draw_list, bb, flags, tab_col);
         TabItemBackground(display_draw_list, bb, background_flags, tab_col);
-        // Unified tabs use the accent to indicate dock focus, rather than selection alone.
-        if (tab_contents_visible && (tab_bar->Flags & ImGuiTabBarFlags_DrawSelectedOverline) && style.TabBarOverlineSize > 0.0f && (!unified_tab || tab_bar_focused))
+        if (unified_tab && tab_contents_visible)
+        {
+            if (tab_bar_focused && (tab_bar->Flags & ImGuiTabBarFlags_DrawSelectedOverline) && style.TabBarOverlineSize > 0.0f)
+                TabItemTopIndicator(display_draw_list, bb, GetColorU32(ImGuiCol_TabSelectedOverline));
+        }
+        else if (!unified_tab && tab_contents_visible && (tab_bar->Flags & ImGuiTabBarFlags_DrawSelectedOverline) && style.TabBarOverlineSize > 0.0f)
         {
             const ImU32 underline_col = GetColorU32(tab_bar_focused ? ImGuiCol_TabSelectedOverline : ImGuiCol_TabDimmedSelectedOverline);
             const float underline_y = bb.Max.y - style.TabBarOverlineSize;
-            if (unified_tab)
-            {
-                const float indicator_width = ImMin(g.FontSize * 2.0f, ImMax(0.0f, bb.GetWidth() - tab_bar->FramePadding.x * 2.0f));
-                const float center_x = bb.GetCenter().x;
-                if (indicator_width > 0.0f)
-                    display_draw_list->AddRectFilled(ImVec2(center_x - indicator_width * 0.5f, underline_y), ImVec2(center_x + indicator_width * 0.5f, bb.Max.y), underline_col, style.TabBarOverlineSize * 0.5f);
-            }
-            else
-            {
-                display_draw_list->AddRectFilled(ImVec2(bb.Min.x, underline_y), bb.Max, underline_col);
-            }
+            display_draw_list->AddRectFilled(ImVec2(bb.Min.x, underline_y), bb.Max, underline_col);
         }
         if (!(tab_bar->Flags & ImGuiTabBarFlags_DockNode))
             RenderNavCursor(bb, id);
@@ -10857,6 +10851,13 @@ ImVec2 ImGui::TabItemCalcSize(ImGuiWindow* window)
     return TabItemCalcSize(window->Name, window->HasCloseButton || (window->Flags & ImGuiWindowFlags_UnsavedDocument), &frame_padding);
 }
 
+static float TabItemCalcUnifiedRounding(const ImRect& bb)
+{
+
+    const float max_rounding = ImMin(bb.GetWidth() * 0.5f - 1.0f, bb.GetHeight() * 0.5f);
+    return ImMax(0.0f, ImMin(GImGui->Style.TabRounding, max_rounding));
+}
+
 void ImGui::TabItemBackground(ImDrawList* draw_list, const ImRect& bb, ImGuiTabItemFlags flags, ImU32 col)
 {
     // While rendering tabs, we trim 1 pixel off the top of our bounding box so they can fit within a regular frame height while looking "detached" from it.
@@ -10870,11 +10871,10 @@ void ImGui::TabItemBackground(ImDrawList* draw_list, const ImRect& bb, ImGuiTabI
         if ((col & IM_COL32_A_MASK) == 0)
             return;
         const bool selected = (flags & ImGuiTabItemFlags_UnifiedSelected) != 0;
-        const float inset_y = ImMin(g.Style.DockingTabBarPadding.y * 0.25f, bb.GetHeight() * 0.1f);
-        const ImVec2 tab_min(bb.Min.x, bb.Min.y + inset_y);
-        const ImVec2 tab_max(bb.Max.x, bb.Max.y - (selected ? 0.0f : inset_y));
+        const float inset_y = selected ? 0.0f : ImMin(g.Style.DockingTabBarPadding.y * 0.25f, bb.GetHeight() * 0.1f);
+        const ImRect tab_rect(ImVec2(bb.Min.x, bb.Min.y + inset_y), ImVec2(bb.Max.x, bb.Max.y - inset_y));
         const ImDrawFlags rounding_flags = selected ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersAll;
-        draw_list->AddRectFilled(tab_min, tab_max, col, rounding, rounding_flags);
+        draw_list->AddRectFilled(tab_rect.Min, tab_rect.Max, col, TabItemCalcUnifiedRounding(tab_rect), rounding_flags);
         return;
     }
     const float y1 = bb.Min.y + 1.0f;
@@ -10892,6 +10892,20 @@ void ImGui::TabItemBackground(ImDrawList* draw_list, const ImRect& bb, ImGuiTabI
         draw_list->PathLineTo(ImVec2(bb.Max.x - 0.5f, y2));
         draw_list->PathStroke(GetColorU32(ImGuiCol_Border), 0, g.Style.TabBorderSize);
     }
+}
+
+void ImGui::TabItemTopIndicator(ImDrawList* draw_list, const ImRect& bb, ImU32 col)
+{
+    ImGuiContext& g = *GImGui;
+    const float height = ImMin(g.Style.TabBarOverlineSize, bb.GetHeight());
+
+    const float rounding = TabItemCalcUnifiedRounding(bb);
+    const float width = ImMax(0.0f, bb.GetWidth() - rounding * 2.0f);
+    if (height <= 0.0f || width <= 0.0f || (col & IM_COL32_A_MASK) == 0)
+        return;
+
+    draw_list->AddRectFilled(ImVec2(bb.Min.x + rounding, bb.Min.y),
+                            ImVec2(bb.Max.x - rounding, bb.Min.y + height), col, height * 0.5f);
 }
 
 // Render text label (with custom clipping) + Unsaved Document marker + Close Button logic

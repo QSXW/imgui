@@ -19831,8 +19831,9 @@ static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* o
     r.Max.x -= style.WindowBorderSize;
 
     float button_sz = GetDockingTabBarFontSize();
-    r.Min.x += frame_padding.x;
-    r.Max.x -= frame_padding.x;
+    const float outer_padding_x = style.DockingTabBarUnified ? 0.0f : frame_padding.x;
+    r.Min.x += outer_padding_x;
+    r.Max.x -= outer_padding_x;
     ImVec2 window_menu_button_pos = ImVec2(r.Min.x, r.Min.y + frame_padding.y);
     if (node->HasCloseButton)
     {
@@ -20116,6 +20117,8 @@ static void ImGui::DockNodePreviewDockRender(ImGuiWindow* host_window, ImGuiDock
                 if (!tab_bar_rect.Contains(tab_bb))
                     overlay_draw_lists[overlay_n]->PushClipRect(tab_bar_rect.Min, tab_bar_rect.Max);
                 TabItemBackground(overlay_draw_lists[overlay_n], tab_bb, tab_flags, overlay_col_tabs);
+                if (g.Style.DockingTabBarUnified)
+                    TabItemTopIndicator(overlay_draw_lists[overlay_n], tab_bb, GetColorU32(ImGuiCol_TabSelectedOverline));
                 TabItemLabelAndCloseButton(overlay_draw_lists[overlay_n], tab_bb, tab_flags, GetDockingTabBarPadding(), payload_window->Name, 0, 0, false, NULL, NULL);
                 if (!tab_bar_rect.Contains(tab_bb))
                     overlay_draw_lists[overlay_n]->PopClipRect();
