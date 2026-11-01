@@ -4013,22 +4013,30 @@ static ImFontGlyph* ImFontAtlasBuildSetupFontBakedEllipsis(ImFontAtlas* atlas, I
         dot_glyph = baked->FindGlyphNoFallback((ImWchar)0xFF0E);
     if (dot_glyph == NULL)
         return NULL;
-    ImFontAtlasRectId dot_r_id = dot_glyph->PackId; // Deep copy to avoid invalidation of glyphs and rect pointers
+    const ImFontGlyph dot = *dot_glyph;
+    ImFontAtlasRectId dot_r_id = dot.PackId;
     ImTextureRect* dot_r = ImFontAtlasPackGetRect(atlas, dot_r_id);
     const int dot_spacing = 1;
-    const float dot_step = (dot_glyph->X1 - dot_glyph->X0) + dot_spacing;
+    const float dot_step = (dot.X1 - dot.X0) + dot_spacing;
+    const float dot_texel_span = dot_r->w - 2.0f * dot.AtlasUvInset;
 
     ImFontAtlasRectId pack_id = ImFontAtlasPackAddRect(atlas, (dot_r->w * 3 + dot_spacing * 2), dot_r->h);
     ImTextureRect* r = ImFontAtlasPackGetRect(atlas, pack_id);
 
+    float ellipsis_width = dot_step * 3.0f - dot_spacing;
+    if (dot.SdfPixelRange > 0.0f && dot_texel_span > 0.0f)
+        ellipsis_width = (r->w - 2.0f * dot.AtlasUvInset) * (dot.X1 - dot.X0) / dot_texel_span;
+
     ImFontGlyph glyph_in = {};
     ImFontGlyph* glyph = &glyph_in;
     glyph->Codepoint = font->EllipsisChar;
-    glyph->AdvanceX = ImMax(dot_glyph->AdvanceX, dot_glyph->X0 + dot_step * 3.0f - dot_spacing); // FIXME: Slightly odd for normally mono-space fonts but since this is used for trailing contents.
-    glyph->X0 = dot_glyph->X0;
-    glyph->Y0 = dot_glyph->Y0;
-    glyph->X1 = dot_glyph->X0 + dot_step * 3 - dot_spacing;
-    glyph->Y1 = dot_glyph->Y1;
+    glyph->AdvanceX = ImMax(dot.AdvanceX, dot.X0 + ellipsis_width); // FIXME: Slightly odd for normally mono-space fonts but since this is used for trailing contents.
+    glyph->X0 = dot.X0;
+    glyph->Y0 = dot.Y0;
+    glyph->X1 = dot.X0 + ellipsis_width;
+    glyph->Y1 = dot.Y1;
+    glyph->SdfPixelRange = dot.SdfPixelRange;
+    glyph->AtlasUvInset = dot.AtlasUvInset;
     glyph->Visible = true;
     glyph->PackId = pack_id;
     glyph = ImFontAtlasBakedAddFontGlyph(atlas, baked, NULL, glyph);
@@ -4365,6 +4373,18 @@ static void ImFontAtlasDebugWriteTexToDisk(ImTextureData* tex, const char* descr
 }
 #endif
 
+static void ImFontAtlasUpdateGlyphUVs(ImFontAtlas* atlas, ImFontGlyph* glyph, const ImTextureRect* r)
+{
+
+
+    const float inset = glyph->AtlasUvInset;
+    IM_ASSERT(inset >= 0.0f && 2.0f * inset <= ImMin(r->w, r->h));
+    glyph->U0 = (r->x + inset) * atlas->TexUvScale.x;
+    glyph->V0 = (r->y + inset) * atlas->TexUvScale.y;
+    glyph->U1 = (r->x + r->w - inset) * atlas->TexUvScale.x;
+    glyph->V1 = (r->y + r->h - inset) * atlas->TexUvScale.y;
+}
+
 void ImFontAtlasTextureRepack(ImFontAtlas* atlas, int w, int h)
 {
     ImFontAtlasBuilder* builder = atlas->Builder;
@@ -4422,10 +4442,7 @@ void ImFontAtlasTextureRepack(ImFontAtlas* atlas, int w, int h)
             if (glyph.PackId != ImFontAtlasRectId_Invalid)
             {
                 ImTextureRect* r = ImFontAtlasPackGetRect(atlas, glyph.PackId);
-                glyph.U0 = (r->x) * atlas->TexUvScale.x;
-                glyph.V0 = (r->y) * atlas->TexUvScale.y;
-                glyph.U1 = (r->x + r->w) * atlas->TexUvScale.x;
-                glyph.V1 = (r->y + r->h) * atlas->TexUvScale.y;
+                ImFontAtlasUpdateGlyphUVs(atlas, &glyph, r);
             }
 
     // Update other cached UV
@@ -5536,10 +5553,7 @@ ImFontGlyph* ImFontAtlasBakedAddFontGlyph(ImFontAtlas* atlas, ImFontBaked* baked
     {
         ImTextureRect* r = ImFontAtlasPackGetRect(atlas, glyph->PackId);
         IM_ASSERT(glyph->U0 == 0.0f && glyph->V0 == 0.0f && glyph->U1 == 0.0f && glyph->V1 == 0.0f);
-        glyph->U0 = (r->x) * atlas->TexUvScale.x;
-        glyph->V0 = (r->y) * atlas->TexUvScale.y;
-        glyph->U1 = (r->x + r->w) * atlas->TexUvScale.x;
-        glyph->V1 = (r->y + r->h) * atlas->TexUvScale.y;
+        ImFontAtlasUpdateGlyphUVs(atlas, glyph, r);
         baked->MetricsTotalSurface += r->w * r->h;
     }
 
@@ -6056,14 +6070,12 @@ void ImFont::RenderChar(ImDrawList* draw_list, float size, const ImVec2& pos, Im
     float x = IM_TRUNC(pos.x);
     float y = IM_TRUNC(pos.y);
 
-    // calculate SDF properties, a = cut-off value for signed distance (0.0 = disabled), width = anti-aliasing width
+
+
     float a = sdf ? 0.5f : 0.0f;
-	float width = 0.25f / IMGUI_SDF_PADDING * float(baked->Size) / float(size);
-    if (size < 16.0) {
-        float extra = float(size) / 16.0f;
-        width *= extra * extra;
-    }
-    shadow_size = ImClamp(0.5f - shadow_size/2.0f, width, a);
+    const bool screen_pixel_aa = sdf && glyph->SdfPixelRange > 0.0f;
+    float width = screen_pixel_aa ? -glyph->SdfPixelRange : 0.25f / IMGUI_SDF_PADDING * baked->Size / size * draw_list->_FringeScale;
+    shadow_size = ImClamp(0.5f - shadow_size/2.0f, screen_pixel_aa ? 0.0f : ImMin(width, a), a);
     if (shadow_size == a) {
       shadow_start = IM_COL32_BLACK_TRANS;
       shadow_end = IM_COL32_BLACK_TRANS;
@@ -6168,16 +6180,13 @@ begin:
     const ImU32 col_untinted = col | ~IM_COL32_A_MASK;
     const char* word_wrap_eol = NULL;
 
-    // calculate SDF properties, a = cut-off value for signed distance (0.0 = disabled), width = anti-aliasing width
+
     float a = sdf ? 0.5f : 0.0f;
     float width = 0.25f / IMGUI_SDF_PADDING * float(baked->Size) / float(size);
     width *= draw_list->_FringeScale;
-    if (size < 16.0) {
-        float extra = float(size) / 16.0f;
-        width *= extra * extra;
-    }
-    // shadow should be at least a, otherwise it is discarded
-    shadow_size = ImClamp(0.5f - shadow_size/2.0f, width, a);
+
+    shadow_size = ImClamp(0.5f - shadow_size/2.0f, 0.0f, a);
+    const float legacy_shadow_size = ImClamp(shadow_size, ImMin(width, a), a);
     if (shadow_size == a) {
       shadow_start = IM_COL32_BLACK_TRANS;
       shadow_end = IM_COL32_BLACK_TRANS;
@@ -6287,6 +6296,7 @@ begin:
                     idx_write[3] = (ImDrawIdx)(vtx_index); idx_write[4] = (ImDrawIdx)(vtx_index + 2); idx_write[5] = (ImDrawIdx)(vtx_index + 3);
 #ifndef IMGUI_DISABLE_SDF
                     if (sdf) {
+                      const bool screen_pixel_aa = glyph->SdfPixelRange > 0.0f;
                       vtx_write[0].a =
                         vtx_write[1].a =
                         vtx_write[2].a =
@@ -6294,11 +6304,11 @@ begin:
                       vtx_write[0].b =
                         vtx_write[1].b =
                         vtx_write[2].b =
-                        vtx_write[3].b = shadow_size;
+                        vtx_write[3].b = screen_pixel_aa ? shadow_size : legacy_shadow_size;
                       vtx_write[0].w =
                         vtx_write[1].w =
                         vtx_write[2].w =
-                        vtx_write[3].w = width;
+                        vtx_write[3].w = screen_pixel_aa ? -glyph->SdfPixelRange : width;
                       vtx_write[0].startOuterColor =
                         vtx_write[1].startOuterColor =
                         vtx_write[2].startOuterColor =

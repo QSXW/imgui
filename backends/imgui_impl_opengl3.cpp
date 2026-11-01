@@ -931,7 +931,7 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
 #ifndef IMGUI_DISABLE_SDF
     const GLchar* vertex_shader_glsl_130 =
         "#ifdef GL_ES\n"
-        "precision mediump float;\n"
+        "precision highp float;\n"
         "#endif\n"
         LAYOUT("0", "in vec2 Position")
         LAYOUT("1", "in vec2 UV")
@@ -994,7 +994,7 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
 #ifndef IMGUI_DISABLE_SDF
     const GLchar* fragment_shader_glsl_130 =
         "#ifdef GL_ES\n"
-        "precision mediump float;\n"
+        "precision highp float;\n"
         "#endif\n"
         "uniform sampler2D Texture;\n"
         "in vec2 Frag_UV;\n"
@@ -1005,7 +1005,16 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
         "flat in float Frag_b;\n"
         "flat in float Frag_w;\n" // for anti-aliasing
         LAYOUT("0", "out vec4 Out_Color")
-        //"float median(float r, float g, float b) { return max(min(r, g), min(max(r, g), b)); }\n"
+        "float median(float r, float g, float b) { return max(min(r, g), min(max(r, g), b)); }\n"
+        "float msdfSmoothingWidth(vec2 uv, float pixelRange) {\n"
+        "  vec2 uvDx = dFdx(uv);\n"
+        "  vec2 uvDy = dFdy(uv);\n"
+        "  vec2 uvGradient = vec2(length(vec2(uvDx.x, uvDy.x)), length(vec2(uvDx.y, uvDy.y)));\n"
+        "  vec2 screenTexSize = 1.0 / max(uvGradient, vec2(0.00000001));\n"
+        "  vec2 unitRange = pixelRange / vec2(textureSize(Texture, 0));\n"
+        "  float screenPxRange = max(0.5 * dot(unitRange, screenTexSize), 1.0);\n"
+        "  return 0.5 / screenPxRange;\n"
+        "}\n"
         "float stretch(float low, float high, float x) {\n"
         "  return clamp((x-low)/(high-low), 0.0, 1.0);\n"
         "}\n"
@@ -1016,30 +1025,38 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
         "    return;\n"
         "  }\n"
         "  float a = Frag_a;\n"
+        "  float b = Frag_b;\n"
+        "  float w = Frag_w;\n"
         "  float distance;\n"
         "  if (a >= 2.0) {\n"
         "     a = a - 2.0;\n"
         "     distance = 1.0 - (Frag_UV.s > 0.0 && Frag_UV.t > 0.0 ? clamp(length(Frag_UV.st), 0.0, 1.0) : max(Frag_UV.s, Frag_UV.t));\n"
         "  } else {\n"
-        "     distance = texture(Texture, Frag_UV.st).a;\n"
+        "     vec4 texel = texture(Texture, Frag_UV.st);\n"
+        "     distance = texel.a;\n"
+        "     if (w < 0.0) {\n"
+        "       distance = median(texel.r, texel.g, texel.b);\n"
+        "       w = msdfSmoothingWidth(Frag_UV, -w);\n"
+        "       b = clamp(b, w, a);\n"
+        "     }\n"
         "  }\n"
-        "  if (distance >= a + Frag_w) {\n"
+        "  if (distance >= a + w) {\n"
         "    Out_Color = Frag_InnerColor;\n"
         "    return;\n"
         "  }\n"
-        "  if (distance <= Frag_b - Frag_w) discard; \n"
-        "  float m = stretch(a - Frag_w, min(1.0, a + Frag_w), distance); \n"
-        "  if (a <= Frag_b) {\n"
+        "  if (distance <= b - w) discard; \n"
+        "  float m = stretch(a - w, min(1.0, a + w), distance); \n"
+        "  if (a <= b) {\n"
         "    Out_Color = vec4(Frag_InnerColor.rgb, Frag_InnerColor.a * m);\n"
         "    return;\n"
         "  }\n"
-        "  float outerMix = stretch(Frag_b, a, distance); \n"
+        "  float outerMix = stretch(b, a, distance); \n"
         "  vec4 outer = mix(Frag_EndOuterColor, Frag_StartOuterColor, outerMix); \n"
-        "  outer.a *= stretch(Frag_b - Frag_w, Frag_b + Frag_w, distance); \n"
+        "  outer.a *= stretch(b - w, b + w, distance); \n"
         "  float ia = m * Frag_InnerColor.a;\n"
         "  float oa = (1.0 - m) * outer.a;\n"
         "  a = ia + oa;\n"
-        "  Out_Color = vec4((Frag_InnerColor.rgb * ia + outer.rgb * oa) / a, a);\n"
+        "  Out_Color = vec4((Frag_InnerColor.rgb * ia + outer.rgb * oa) / max(a, 0.000001), a);\n"
         "}\n";
 #endif
 
@@ -1111,7 +1128,7 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
     bd->AttribLocationProjMtx = glGetUniformLocation(bd->ShaderHandle, "ProjMtx");
     bd->AttribLocationVtxPos = (GLuint)glGetAttribLocation(bd->ShaderHandle, "Position");
     bd->AttribLocationVtxUV = (GLuint)glGetAttribLocation(bd->ShaderHandle, "UV");
-    bd->AttribLocationVtxInnerColor = (GLuint)glGetAttribLocation(bd->ShaderHandle, "Color");
+    bd->AttribLocationVtxInnerColor = (GLuint)glGetAttribLocation(bd->ShaderHandle, "InnerColor");
 #ifndef IMGUI_DISABLE_SDF
     if (sdf) {
       bd->AttribLocationVtxStartOuterColor = (GLuint)glGetAttribLocation(bd->ShaderHandle, "StartOuterColor");

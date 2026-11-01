@@ -158,6 +158,17 @@ struct ImGui_ImplMsdfgen_FontSrcBakedData
     float EmToLayoutPx = 1.0f;
 };
 
+
+
+
+static const float kCMsdfgenUnitRange = 0.225f;
+static const float kCMsdfgenLivePixelRange = 2.0f;
+
+static float ImGui_ImplMsdfgen_ComputePixelRange(float raster_em, float pixel_range)
+{
+    return pixel_range + kCMsdfgenUnitRange * raster_em;
+}
+
 static float ImGui_ImplMsdfgen_ComputeEmToLayoutPx(const ImFontConfig* src, ImFontBaked* baked, const MsdfgenFontMetrics& metrics)
 {
     // Blend (SizePixels/lineHeight) toward baked->Size. CJK line metrics differ; blend can drift EmToLayoutPx.
@@ -425,6 +436,7 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
     const uint8_t* src_pixels = nullptr;
     int src_stride = 0;
     int live_channels = -1;
+    float sdf_pixel_range = 0.0f;
 
     // Pre-baked atlas + glyph table from .dat
     if (bd_font->GlyphMap)
@@ -445,6 +457,12 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
         info.pb = g->planeBoundsBottom;
         info.pt = g->planeBoundsTop;
         ImGui_ImplMsdfgen_ScaleGlyphInfo_GlyphMap(&info, bd_baked->EmToLayoutPx, bd_font->Atlas);
+
+
+
+        if (bd_font->Atlas != nullptr && bd_font->Atlas->size > 0.0f &&
+            bd_font->Atlas->distanceRange > 0 && bd_font->Atlas->distanceRangeMiddle == 0)
+            sdf_pixel_range = ImGui_ImplMsdfgen_ComputePixelRange(bd_font->Atlas->size, (float)bd_font->Atlas->distanceRange);
 
         const int atlas_w = bd_font->Width;
         const int atlas_h = bd_font->Height;
@@ -483,6 +501,7 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
         {
             src_pixels = out_pixels;
             src_stride = info.Width * 4;
+            sdf_pixel_range = ImGui_ImplMsdfgen_ComputePixelRange(sdf_raster_em, kCMsdfgenLivePixelRange);
         }
         else if (ch == 1)
         {
@@ -530,6 +549,10 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
     out_glyph->Y1 = glyph_off_y1 + font_off_y;
     out_glyph->Visible = true;
     out_glyph->Colored = false;
+    out_glyph->SdfPixelRange = sdf_pixel_range;
+
+
+    out_glyph->AtlasUvInset = 0.5f;
     out_glyph->PackId = pack_id;
 
     // Upload to atlas (pre-baked RGBA slice vs live SDF/MSDF)

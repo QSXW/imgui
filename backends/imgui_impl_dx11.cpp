@@ -611,6 +611,20 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
             sampler sampler0; \
             Texture2D texture0; \
             \
+            float median(float r, float g, float b) {\
+                return max(min(r, g), min(max(r, g), b));\
+            }\
+            float msdfSmoothingWidth(float2 uv, float pixelRange) {\
+                uint textureWidth, textureHeight;\
+                texture0.GetDimensions(textureWidth, textureHeight);\
+                float2 uvDx = ddx(uv);\
+                float2 uvDy = ddy(uv);\
+                float2 uvGradient = float2(length(float2(uvDx.x, uvDy.x)), length(float2(uvDx.y, uvDy.y)));\
+                float2 screenTexSize = 1.0 / max(uvGradient, float2(0.00000001, 0.00000001));\
+                float2 unitRange = pixelRange / float2(textureWidth, textureHeight);\
+                float screenPxRange = max(0.5 * dot(unitRange, screenTexSize), 1.0);\
+                return 0.5 / screenPxRange;\
+            }\
             float stretch(float low, float high, float x) {\n"
             "    return clamp((x-low)/(high-low), 0.0, 1.0);\
             }\
@@ -622,7 +636,13 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
                     input.a = input.a - 2.0;\
                     distance = 1.0 - clamp(length(input.uv), 0.0, 1.0);\
                 } else {\
-                    distance = texture0.Sample(sampler0, input.uv).a;\
+                    float4 texel = texture0.Sample(sampler0, input.uv);\
+                    distance = texel.a;\
+                    if (input.w < 0.0) {\
+                        distance = median(texel.r, texel.g, texel.b);\
+                        input.w = msdfSmoothingWidth(input.uv, -input.w);\
+                        input.b = clamp(input.b, input.w, input.a);\
+                    }\
                 }\
                 if (distance >= input.a + input.w) return input.innerColor;\
                 if (distance <= input.b - input.w) discard; \
@@ -635,7 +655,7 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
                 float ia = m * input.innerColor.a;\
                 float oa = (1 - m) * outer.a;\
                 float a = ia + oa;\
-                return float4((input.innerColor.rgb * ia + outer.rgb * oa) / a, a);\
+                return float4((input.innerColor.rgb * ia + outer.rgb * oa) / max(a, 0.000001), a);\
             }";
         const char* pixelShader = sdf ? pixelShaderSDF : pixelShaderDirect;
 #else

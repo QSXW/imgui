@@ -3356,7 +3356,7 @@ struct ImDrawVert
     ImU32   endOuterColor;   // 4 bytes = 28
     float   a;               // threshold [0-1] (using textures) or [2-3] (using circle aritifical signed distance) between outer and inner; 4 bytes = 32
     float   b;               // threshold [0-1] between outer and discard; 4 bytes = 36
-    float   w;               // anti-aliasing width [0-1]; 4 bytes = 40
+    float   w;
     void simple() {
       a = 0.0f;
       b = 0.0f;
@@ -3779,6 +3779,8 @@ struct ImFontGlyph
     float           AdvanceX;           // Horizontal distance to advance cursor/layout position.
     float           X0, Y0, X1, Y1;     // Glyph corners. Offsets from current cursor/layout position.
     float           U0, V0, U1, V1;     // Texture coordinates for the current value of ImFontAtlas->TexRef. Cached equivalent of calling GetCustomRect() with PackId.
+    float           SdfPixelRange;
+    float           AtlasUvInset;
     int             PackId;             // [Internal] ImFontAtlasRectId value (FIXME: Cold data, could be moved elsewhere?)
 
     ImFontGlyph()   { memset((void*)this, 0, sizeof(*this)); PackId = -1; }
