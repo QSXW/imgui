@@ -1224,6 +1224,7 @@ IMPLEMENTING SUPPORT for ImGuiBackendFlags_RendererHasTextures:
 #endif
 
 #include "imgui.h"
+#include "imgui_draw_adapter.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
 
@@ -4015,6 +4016,7 @@ void ImGui::RenderTextEllipsis(ImDrawList* draw_list, const ImVec2& pos_min, con
     // FIXME: We could technically remove (last_glyph->AdvanceX - last_glyph->X1) from text_size.x here and save a few pixels.
     if (text_size.x > pos_max.x - pos_min.x)
     {
+        ImScopedDisableDrawAdapter ellipsis_metrics;
         // Hello wo...
         // |       |   |
         // min   max   ellipsis_max

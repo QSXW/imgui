@@ -35,6 +35,7 @@ Index of this file:
 
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
+#include "imgui_draw_adapter.h"
 #include "imgui_internal.h"
 #ifdef IMGUI_ENABLE_FREETYPE
 #include "misc/freetype/imgui_freetype.h"
@@ -410,6 +411,23 @@ void ImGui::StyleColorsLight(ImGuiStyle* dst)
 //-----------------------------------------------------------------------------
 // [SECTION] ImDrawList
 //-----------------------------------------------------------------------------
+
+static thread_local ImDrawAdapter* GDrawAdapter = NULL;
+
+ImDrawAdapter* ImGetDrawAdapter() { return GDrawAdapter; }
+void ImSetDrawAdapter(ImDrawAdapter* adapter) { GDrawAdapter = adapter; }
+
+// Leave pending paths and clipped shapes to the regular tessellator. Some
+// callers transform the emitted vertices before the renderer applies its clip.
+static bool CanAdaptShape(const ImDrawList* draw, ImVec2 p_min, ImVec2 p_max, float stroke)
+{
+    const ImVec4& clip = draw->_CmdHeader.ClipRect;
+    const float pad = stroke * 0.5f + draw->_FringeScale;
+    return draw->_Path.Size == 0 && p_min.x < p_max.x && p_min.y < p_max.y &&
+        clip.x < clip.z && clip.y < clip.w &&
+        p_min.x < clip.z + pad && p_max.x > clip.x - pad &&
+        p_min.y < clip.w + pad && p_max.y > clip.y - pad;
+}
 
 ImDrawListSharedData::ImDrawListSharedData()
 {
@@ -1583,6 +1601,10 @@ void ImDrawList::AddLine(const ImVec2& p1, const ImVec2& p2, ImU32 col, float th
 // p_min = upper-left, p_max = lower-right
 // Note we don't render 1 pixels sized rectangles properly.
 void ImDrawList::AddRect(const ImVec2& p_min, const ImVec2& p_max, ImU32 col, float rounding, ImDrawFlags flags, float thickness) {
+    if (GDrawAdapter && rounding > 0.0f && thickness > 0.0f && (col & IM_COL32_A_MASK) &&
+        (flags == 0 || flags == ImDrawFlags_RoundCornersAll) && CanAdaptShape(this, p_min, p_max, thickness) &&
+        GDrawAdapter->Box(this, p_min, p_max, rounding, col, thickness))
+        return;
 #ifndef IMGUI_DISABLE_SDF
     if ((Flags & ImDrawListFlags_SignedDistanceShapes)) {
       AddRectFilled(p_min + ImVec2(thickness/2, thickness/2), p_max - ImVec2(thickness/2, thickness/2), IM_COL32_BLACK_TRANS, rounding, flags, thickness, col, col);
@@ -1634,6 +1656,10 @@ void ImDrawList::PushQuadIndex(ImDrawIdx a, ImDrawIdx b, ImDrawIdx c, ImDrawIdx 
 }
 
 void ImDrawList::AddRectFilled(ImVec2 p_min, ImVec2 p_max, ImU32 col, float rounding, ImDrawFlags flags, float outer, ImU32 startOuterColor, ImU32 endOuterColor) {
+    if (GDrawAdapter && rounding > 0.0f && outer == 0.0f && (col & IM_COL32_A_MASK) &&
+        (flags == 0 || flags == ImDrawFlags_RoundCornersAll) && CanAdaptShape(this, p_min, p_max, 0.0f) &&
+        GDrawAdapter->Box(this, p_min, p_max, rounding, col, 0.0f))
+        return;
 #ifndef IMGUI_DISABLE_SDF
     if (!(Flags & ImDrawListFlags_SignedDistanceShapes)) {
 #endif
@@ -1867,6 +1893,12 @@ void ImDrawList::AddCircle(const ImVec2& center, float radius, ImU32 col, int nu
 
     if (num_segments <= 0)
     {
+        if (GDrawAdapter && thickness > 0.0f)
+        {
+            const ImVec2 radii(radius - 0.5f, radius - 0.5f);
+            if (CanAdaptShape(this, center - radii, center + radii, thickness) && GDrawAdapter->Ellipse(this, center, radii, col, thickness))
+                return;
+        }
         // Use arc with automatic segment count
         _PathArcToFastEx(center, radius - 0.5f, 0, IM_DRAWLIST_ARCFAST_SAMPLE_MAX, 0);
         _Path.Size--;
@@ -1891,6 +1923,12 @@ void ImDrawList::AddCircleFilled(const ImVec2& center, float radius, ImU32 col, 
 
     if (num_segments <= 0)
     {
+        if (GDrawAdapter)
+        {
+            const ImVec2 radii(radius, radius);
+            if (CanAdaptShape(this, center - radii, center + radii, 0.0f) && GDrawAdapter->Ellipse(this, center, radii, col, 0.0f))
+                return;
+        }
         // Use arc with automatic segment count
         _PathArcToFastEx(center, radius, 0, IM_DRAWLIST_ARCFAST_SAMPLE_MAX, 0);
         _Path.Size--;
@@ -1937,6 +1975,9 @@ void ImDrawList::AddEllipse(const ImVec2& center, const ImVec2& radius, ImU32 co
 {
     if ((col & IM_COL32_A_MASK) == 0)
         return;
+    if (GDrawAdapter && rot == 0.0f && num_segments <= 0 && thickness > 0.0f &&
+        CanAdaptShape(this, center - radius, center + radius, thickness) && GDrawAdapter->Ellipse(this, center, radius, col, thickness))
+        return;
 
     if (num_segments <= 0)
         num_segments = _CalcCircleAutoSegmentCount(ImMax(radius.x, radius.y)); // A bit pessimistic, maybe there's a better computation to do here.
@@ -1950,6 +1991,9 @@ void ImDrawList::AddEllipse(const ImVec2& center, const ImVec2& radius, ImU32 co
 void ImDrawList::AddEllipseFilled(const ImVec2& center, const ImVec2& radius, ImU32 col, float rot, int num_segments)
 {
     if ((col & IM_COL32_A_MASK) == 0)
+        return;
+    if (GDrawAdapter && rot == 0.0f && num_segments <= 0 &&
+        CanAdaptShape(this, center - radius, center + radius, 0.0f) && GDrawAdapter->Ellipse(this, center, radius, col, 0.0f))
         return;
 
     if (num_segments <= 0)
@@ -2006,6 +2050,14 @@ void ImDrawList::AddText(ImFont* font, float font_size, const ImVec2& pos, ImU32
         clip_rect.y = ImMax(clip_rect.y, cpu_fine_clip_rect->y);
         clip_rect.z = ImMin(clip_rect.z, cpu_fine_clip_rect->z);
         clip_rect.w = ImMin(clip_rect.w, cpu_fine_clip_rect->w);
+    }
+    if (GDrawAdapter && shadow_size == 0.0f && wrap_width <= 0.0f &&
+        clip_rect.x < clip_rect.z && clip_rect.y < clip_rect.w && pos.y <= clip_rect.w)
+    {
+        if (!text_end)
+            text_end = text_begin + ImStrlen(text_begin);
+        if (GDrawAdapter->Text(this, font, font_size, pos, col, text_begin, text_end, clip_rect))
+            return;
     }
     bool globalSDF = ImGui::GetIO().BackendFlags & ImGuiBackendFlags_SignedDistanceFonts;
     font->RenderText(this, font_size, pos, col, clip_rect, text_begin, text_end, wrap_width, (cpu_fine_clip_rect != NULL) ? ImDrawTextFlags_CpuFineClip : ImDrawTextFlags_None, globalSDF && font->SignedDistanceFont, shadow_size, shadow_start, shadow_end);
@@ -6052,6 +6104,14 @@ ImVec2 ImFontCalcTextSizeEx(ImFont* font, float size, float max_width, float wra
 
 ImVec2 ImFont::CalcTextSizeA(float size, float max_width, float wrap_width, const char* text_begin, const char* text_end, const char** out_remaining)
 {
+    if (GDrawAdapter && max_width == FLT_MAX && wrap_width <= 0.0f && out_remaining == NULL)
+    {
+        if (!text_end)
+            text_end = text_begin + ImStrlen(text_begin);
+        float width = 0.0f;
+        if (GDrawAdapter->Measure(this, size, text_begin, text_end, width))
+            return ImVec2(width, size);
+    }
     return ImFontCalcTextSizeEx(this, size, max_width, wrap_width, text_begin, text_end, text_end, out_remaining, NULL, ImDrawTextFlags_None);
 }
 

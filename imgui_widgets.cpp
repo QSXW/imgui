@@ -42,6 +42,7 @@ Index of this file:
 
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
+#include "imgui_draw_adapter.h"
 #include "imgui_internal.h"
 
 // System includes
@@ -4676,6 +4677,9 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
     ImGuiWindow* window = GetCurrentWindow();
     if (window->SkipItems)
         return false;
+
+    // Keep selection widths, caret hit testing and direct RenderText calls on the same font metrics.
+    ImScopedDisableDrawAdapter input_metrics;
 
     IM_ASSERT(buf != NULL && buf_size >= 0);
     IM_ASSERT(!((flags & ImGuiInputTextFlags_CallbackHistory) && (flags & ImGuiInputTextFlags_Multiline)));        // Can't use both together (they both use up/down keys)
