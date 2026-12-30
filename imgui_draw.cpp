@@ -4375,8 +4375,6 @@ static void ImFontAtlasDebugWriteTexToDisk(ImTextureData* tex, const char* descr
 
 static void ImFontAtlasUpdateGlyphUVs(ImFontAtlas* atlas, ImFontGlyph* glyph, const ImTextureRect* r)
 {
-
-
     const float inset = glyph->AtlasUvInset;
     IM_ASSERT(inset >= 0.0f && 2.0f * inset <= ImMin(r->w, r->h));
     glyph->U0 = (r->x + inset) * atlas->TexUvScale.x;
@@ -6069,8 +6067,18 @@ void ImFont::RenderChar(ImDrawList* draw_list, float size, const ImVec2& pos, Im
     float scale = (size >= 0.0f) ? (size / baked->Size) : 1.0f;
     float x = IM_TRUNC(pos.x);
     float y = IM_TRUNC(pos.y);
-
-
+#ifdef IMGUI_ENABLE_MSDFGEN
+    if (sdf && shadow_size == 0.0f && c >= 33 && c <= 126 && glyph->SourceIdx == 0)
+    {
+        ImFontBaked* hinted = ImGuiMsdfgen::GetHintedGlyphs(baked, size);
+        if (const ImFontGlyph* mask = ImGuiMsdfgen::FindHintedGlyph(hinted, c, x, &x))
+        {
+            glyph = mask;
+            scale = 1.0f;
+            sdf = false;
+        }
+    }
+#endif
 
     float a = sdf ? 0.5f : 0.0f;
     const bool screen_pixel_aa = sdf && glyph->SdfPixelRange > 0.0f;
@@ -6111,8 +6119,10 @@ void ImFont::RenderChar(ImDrawList* draw_list, float size, const ImVec2& pos, Im
 // DO NOT CALL DIRECTLY THIS WILL CHANGE WILDLY IN 2026. Use ImDrawList::AddText().
 void ImFont::RenderText(ImDrawList* draw_list, float size, const ImVec2& pos, ImU32 col, const ImVec4& clip_rect, const char* text_begin, const char* text_end, float wrap_width, ImDrawTextFlags flags, bool sdf, float shadow_size, ImU32 shadow_start, ImU32 shadow_end)
 {
+    const float requested_shadow = shadow_size;
     // Align to be pixel perfect
 begin:
+    shadow_size = requested_shadow;
     float x = IM_TRUNC(pos.x);
     float y = IM_TRUNC(pos.y);
     if (y > clip_rect.w)
@@ -6123,6 +6133,9 @@ begin:
 
     const float line_height = size;
     ImFontBaked* baked = GetFontBaked(size);
+#ifdef IMGUI_ENABLE_MSDFGEN
+    ImFontBaked* hinted = sdf && shadow_size == 0.0f ? ImGuiMsdfgen::GetHintedGlyphs(baked, size) : NULL;
+#endif
 
     const float scale = size / baked->Size;
     const float origin_x = x;
@@ -6180,11 +6193,9 @@ begin:
     const ImU32 col_untinted = col | ~IM_COL32_A_MASK;
     const char* word_wrap_eol = NULL;
 
-
     float a = sdf ? 0.5f : 0.0f;
     float width = 0.25f / IMGUI_SDF_PADDING * float(baked->Size) / float(size);
     width *= draw_list->_FringeScale;
-
     shadow_size = ImClamp(0.5f - shadow_size/2.0f, 0.0f, a);
     const float legacy_shadow_size = ImClamp(shadow_size, ImMin(width, a), a);
     if (shadow_size == a) {
@@ -6241,10 +6252,21 @@ begin:
         if (glyph->Visible)
         {
             // We don't do a second finer clipping test on the Y axis as we've already skipped anything before clip_rect.y and exit once we pass clip_rect.w
-            float x1 = x + glyph->X0 * scale;
-            float x2 = x + glyph->X1 * scale;
-            float y1 = y + glyph->Y0 * scale;
-            float y2 = y + glyph->Y1 * scale;
+            float glyph_x = x, glyph_scale = scale;
+            bool glyph_sdf = sdf;
+#ifdef IMGUI_ENABLE_MSDFGEN
+            if (hinted && c >= 33 && c <= 126 && glyph->SourceIdx == 0)
+                if (const ImFontGlyph* mask = ImGuiMsdfgen::FindHintedGlyph(hinted, (ImWchar)c, x, &glyph_x))
+                {
+                    glyph = mask;
+                    glyph_scale = 1.0f;
+                    glyph_sdf = false;
+                }
+#endif
+            float x1 = glyph_x + glyph->X0 * glyph_scale;
+            float x2 = glyph_x + glyph->X1 * glyph_scale;
+            float y1 = y + glyph->Y0 * glyph_scale;
+            float y2 = y + glyph->Y1 * glyph_scale;
             if (x1 <= clip_rect.z && x2 >= clip_rect.x)
             {
                 // Render a character
@@ -6295,7 +6317,7 @@ begin:
                     idx_write[0] = (ImDrawIdx)(vtx_index); idx_write[1] = (ImDrawIdx)(vtx_index + 1); idx_write[2] = (ImDrawIdx)(vtx_index + 2);
                     idx_write[3] = (ImDrawIdx)(vtx_index); idx_write[4] = (ImDrawIdx)(vtx_index + 2); idx_write[5] = (ImDrawIdx)(vtx_index + 3);
 #ifndef IMGUI_DISABLE_SDF
-                    if (sdf) {
+                    if (glyph_sdf) {
                       const bool screen_pixel_aa = glyph->SdfPixelRange > 0.0f;
                       vtx_write[0].a =
                         vtx_write[1].a =

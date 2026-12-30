@@ -26,13 +26,16 @@ enum ImGuiMsdfgenBuilderFlags
     ImGuiMsdfgenFlags_Oblique       = 1 << 6,   // Styling: Should we slant the font, emulating italic style?
     ImGuiMsdfgenFlags_Monochrome    = 1 << 7,   // Disable anti-aliasing. Combine this with MonoHinting for best results!
     ImGuiMsdfgenFlags_LoadColor     = 1 << 8,   // Enable FreeType color-layered glyphs
-    ImGuiMsdfgenFlags_Bitmap        = 1 << 9    // Enable FreeType bitmap glyphs
+    ImGuiMsdfgenFlags_Bitmap        = 1 << 9,
+    ImGuiMsdfgenFlags_HintSmallText = 1 << 10
 };
 
 namespace ImGuiMsdfgen
 {
     // Retrieve the ImFontLoader backend for Msdfgen/CMsdfgen.
     IMGUI_API const ImFontLoader*       GetFontLoader();
+    ImFontBaked*                        GetHintedGlyphs(ImFontBaked* sdf_baked, float size);
+    const ImFontGlyph*                  FindHintedGlyph(ImFontBaked* hinted, ImWchar codepoint, float pen_x, float* origin_x);
 
     // CMsdfgen is loaded at runtime (no import library). Full path or file name
     // (default "CMsdfgen.dll" / "libCMsdfgen.so"). Call only before the first font atlas

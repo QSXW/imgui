@@ -9,6 +9,9 @@
 #include <cstring>
 
 #include <cmsdfgen.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_OUTLINE_H
 
 #include <memory>
 #include <unordered_map>
@@ -140,7 +143,11 @@ struct ImGui_ImplMsdfgen_Data
 struct ImGui_ImplMsdfgen_FontSrcData
 {
     MsdfgenFont* Font;
+    FT_Library HintLibrary;
+    FT_Face HintFace;
+    bool HintInitAttempted;
     const MsdfgenAtlasData* Atlas;
+    float AtlasUnitsToEm;
     MsdfgenFontMetrics Metrics;
     std::unique_ptr<std::unordered_map<uint32_t, const MsdfgenGlyphData*>> GlyphMap;
     const uint8_t* PixelsRGBA;
@@ -158,9 +165,6 @@ struct ImGui_ImplMsdfgen_FontSrcBakedData
     float EmToLayoutPx = 1.0f;
 };
 
-
-
-
 static const float kCMsdfgenUnitRange = 0.225f;
 static const float kCMsdfgenLivePixelRange = 2.0f;
 
@@ -169,77 +173,37 @@ static float ImGui_ImplMsdfgen_ComputePixelRange(float raster_em, float pixel_ra
     return pixel_range + kCMsdfgenUnitRange * raster_em;
 }
 
-static float ImGui_ImplMsdfgen_ComputeEmToLayoutPx(const ImFontConfig* src, ImFontBaked* baked, const MsdfgenFontMetrics& metrics)
+static float ImGui_ImplMsdfgen_ComputeEmToLayoutPx(const ImFontConfig* src, float bake_size, const MsdfgenFontMetrics& metrics)
 {
     // Blend (SizePixels/lineHeight) toward baked->Size. CJK line metrics differ; blend can drift EmToLayoutPx.
     // MSDF geometry is rasterized at ImMax(IMGUI_SDF_DETAIL, baked->Size) while imgui_freetype uses FT pixel metrics
-    // at baked->Size — net result is often ~1.25x larger than FreeType for the same ImFontConfig. Scale down so
     // Ascent/glyph quads/advances match hinted bitmap sizing (~0.8x empirically; tune if your DLL/atlas differs).
     static const float kLineHeightBlend = 0.25f;
     static const float kEmToLayoutVsFreetypeBitmap = 0.85f;
     const double lh = metrics.lineHeight;
     if (lh <= 0.0)
-        return baked->Size * kEmToLayoutVsFreetypeBitmap;
+        return bake_size * kEmToLayoutVsFreetypeBitmap;
     const float lh_px = src->SizePixels / (float)lh;
-    const float em = baked->Size + (lh_px - baked->Size) * kLineHeightBlend;
+    const float em = bake_size + (lh_px - bake_size) * kLineHeightBlend;
     return em * kEmToLayoutVsFreetypeBitmap;
 }
 
-// CMsdfgen plane bounds are either em (~0.5 wide) or pixels at raster em; heuristic by magnitude.
-static bool ImGui_ImplMsdfgen_PlaneBoundsLookLikeEm(const GlyphInfo& g)
+static float PlaneUnitsToEm(double width, double height, int w, int h, float raster_em)
 {
-    const double pw = g.pr - g.pl;
-    const double ph = g.pt - g.pb;
-    return pw > 0.0 && ph > 0.0 && pw < 2.5 && ph < 2.5 &&
-        ImAbs(g.pl) < 2.5 && ImAbs(g.pr) < 2.5 && ImAbs(g.pb) < 2.5 && ImAbs(g.pt) < 2.5;
+    if (raster_em <= 0.0f || w <= 0 || h <= 0)
+        return 1.0f;
+    const double em_error = ImAbs(width * raster_em - (w - 1)) + ImAbs(height * raster_em - (h - 1));
+    const double px_error = ImAbs(width - (w - 1)) + ImAbs(height - (h - 1));
+    return em_error <= px_error ? 1.0f : 1.0f / raster_em;
 }
 
-static void ImGui_ImplMsdfgen_ScaleGlyphInfo_GlyphMap(GlyphInfo* info, float em_to_layout_px, const MsdfgenAtlasData* atlas)
+static void ScaleGlyphInfo(GlyphInfo* info, float scale)
 {
-    if (ImGui_ImplMsdfgen_PlaneBoundsLookLikeEm(*info))
-    {
-        info->pl *= em_to_layout_px;
-        info->pr *= em_to_layout_px;
-        info->pb *= em_to_layout_px;
-        info->pt *= em_to_layout_px;
-        if (info->AdvanceX > 0.0f && info->AdvanceX < 2.0f)
-            info->AdvanceX *= em_to_layout_px;
-    }
-    else if (atlas != nullptr && atlas->size > 0.0f)
-    {
-        const float s = em_to_layout_px / atlas->size;
-        info->pl *= s;
-        info->pr *= s;
-        info->pb *= s;
-        info->pt *= s;
-        info->AdvanceX *= s;
-    }
-}
-
-static void ImGui_ImplMsdfgen_ScaleGlyphInfo_LiveRaster(GlyphInfo* info, float em_to_layout_px, float sdf_raster_em)
-{
-    if (ImGui_ImplMsdfgen_PlaneBoundsLookLikeEm(*info))
-    {
-        info->pl *= em_to_layout_px;
-        info->pr *= em_to_layout_px;
-        info->pb *= em_to_layout_px;
-        info->pt *= em_to_layout_px;
-        if (info->AdvanceX > 0.0f && info->AdvanceX < 2.0f)
-            info->AdvanceX *= em_to_layout_px;
-    }
-    else if ((info->Width <= 0 || info->Height <= 0) && info->AdvanceX > 0.0f && info->AdvanceX < 2.0f)
-    {
-        info->AdvanceX *= em_to_layout_px;
-    }
-    else
-    {
-        const float to_layout = em_to_layout_px / sdf_raster_em;
-        info->AdvanceX *= to_layout;
-        info->pl *= to_layout;
-        info->pr *= to_layout;
-        info->pb *= to_layout;
-        info->pt *= to_layout;
-    }
+    info->pl *= scale;
+    info->pr *= scale;
+    info->pb *= scale;
+    info->pt *= scale;
+    info->AdvanceX *= scale;
 }
 
 static bool ImGui_ImplMsdfgen_LoaderInit(ImFontAtlas* atlas)
@@ -319,6 +283,17 @@ static bool ImGui_ImplMsdfgen_FontSrcInit(ImFontAtlas* atlas, ImFontConfig* src)
 
         bd_font->GlyphMap.reset(new std::unordered_map<uint32_t, const MsdfgenGlyphData*>{});
         bd_font->GlyphMap->reserve(num_glyphs);
+        bd_font->AtlasUnitsToEm = 1.0f;
+        for (size_t i = 0; i < num_glyphs; i++)
+        {
+            const MsdfgenGlyphData& g = glyph_data[i];
+            if (g.width > 1 && g.height > 1 && g.planeBoundsRight > g.planeBoundsLeft && g.planeBoundsTop > g.planeBoundsBottom)
+            {
+                bd_font->AtlasUnitsToEm = PlaneUnitsToEm(g.planeBoundsRight - g.planeBoundsLeft, g.planeBoundsTop - g.planeBoundsBottom,
+                    (int)g.width, (int)g.height, bd_font->Atlas->size);
+                break;
+            }
+        }
         for (size_t i = 0; i < num_glyphs; i++)
             bd_font->GlyphMap->insert({ glyph_data[i].codepoint, glyph_data + i });
 
@@ -340,6 +315,10 @@ static void ImGui_ImplMsdfgen_FontSrcDestroy(ImFontAtlas* atlas, ImFontConfig* s
     ImGui_ImplMsdfgen_FontSrcData* bd_font = (ImGui_ImplMsdfgen_FontSrcData*)src->FontLoaderData;
     if (bd_font)
     {
+        if (bd_font->HintFace)
+            FT_Done_Face(bd_font->HintFace);
+        if (bd_font->HintLibrary)
+            FT_Done_FreeType(bd_font->HintLibrary);
         if (bd_font->Font)
             MsdfgenHandleDestroyMsdfgenFont(bd->Handle, &bd_font->Font);
         IM_DELETE(bd_font);
@@ -370,6 +349,11 @@ static bool ImGui_ImplMsdfgen_FontSrcContainsGlyph(ImFontAtlas* atlas, ImFontCon
     return false;
 }
 
+static bool IsHintedSize(float size)
+{
+    return size >= 12.0f && size <= 21.0f && size == IM_ROUND(size);
+}
+
 static bool ImGui_ImplMsdfgen_FontBakedInit(ImFontAtlas* atlas, ImFontConfig* src, ImFontBaked* baked, void* loader_data_for_baked_src)
 {
     IM_UNUSED(atlas);
@@ -380,7 +364,9 @@ static bool ImGui_ImplMsdfgen_FontBakedInit(ImFontAtlas* atlas, ImFontConfig* sr
     IM_PLACEMENT_NEW(bd_baked) ImGui_ImplMsdfgen_FontSrcBakedData();
 
     bd_baked->Metrics = bd_font->Metrics;
-    bd_baked->EmToLayoutPx = ImGui_ImplMsdfgen_ComputeEmToLayoutPx(src, baked, bd_baked->Metrics);
+    const bool hinted = IsHintedSize(baked->Size) && (src->FontLoaderFlags & ImGuiMsdfgenFlags_HintSmallText);
+    const float base_size = hinted ? ImGui::GetRoundedFontSize((float)IMGUI_SDF_DETAIL) : baked->Size;
+    bd_baked->EmToLayoutPx = ImGui_ImplMsdfgen_ComputeEmToLayoutPx(src, base_size, bd_baked->Metrics) * (baked->Size / base_size);
     if (src->MergeMode == false)
     {
         baked->Ascent = (float)(bd_baked->Metrics.ascenderY * bd_baked->EmToLayoutPx);
@@ -402,6 +388,59 @@ static void ImGui_ImplMsdfgen_FontBakedDestroy(ImFontAtlas* atlas, ImFontConfig*
     bd_baked->~ImGui_ImplMsdfgen_FontSrcBakedData();
 }
 
+static const int kPhaseCount = 4;
+static const int kPhaseStride = 128;
+
+const ImFontGlyph* FindHintedGlyph(ImFontBaked* hinted, ImWchar codepoint, float pen_x, float* origin_x)
+{
+    if (!hinted || codepoint < 33 || codepoint > 126)
+        return nullptr;
+    const float position = ImFloor(pen_x * kPhaseCount + 0.5f);
+    const float origin = ImFloor(position / kPhaseCount);
+    const int phase = (int)(position - origin * kPhaseCount);
+    const ImFontGlyph* mask = hinted->FindGlyphNoFallback((ImWchar)(codepoint + phase * kPhaseStride));
+    if (mask)
+        *origin_x = origin;
+    return mask;
+}
+
+static bool LoadHintedGlyph(ImFontAtlas* atlas, ImFontConfig* src, ImFontBaked* baked, FT_Face face, float em, ImWchar key, ImFontGlyph* glyph)
+{
+    const int phase = key / kPhaseStride;
+    const int c = key % kPhaseStride;
+    if (!face || phase >= kPhaseCount || c < 32 || c > 126 || (phase != 0 && c == ' '))
+        return false;
+    const FT_UInt index = FT_Get_Char_Index(face, c);
+    if (!index || FT_Set_Char_Size(face, 0, (FT_F26Dot6)IM_ROUND(em * 64.0f), 72, 72) ||
+        FT_Load_Glyph(face, index, FT_LOAD_NO_BITMAP | FT_LOAD_FORCE_AUTOHINT | FT_LOAD_TARGET_LIGHT))
+        return false;
+    const FT_GlyphSlot slot = face->glyph;
+    if (slot->format != FT_GLYPH_FORMAT_OUTLINE)
+        return false;
+    FT_Outline_Translate(&slot->outline, phase * (64 / kPhaseCount), 0);
+    if (FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL))
+        return false;
+    const FT_Bitmap& bitmap = slot->bitmap;
+    glyph->Codepoint = key;
+    glyph->AdvanceX = slot->linearHoriAdvance / 65536.0f;
+    if (!bitmap.width || !bitmap.rows)
+        return c == ' ';
+    if (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY || bitmap.pitch < (int)bitmap.width)
+        return false;
+    glyph->PackId = ImFontAtlasPackAddRect(atlas, (int)bitmap.width, (int)bitmap.rows);
+    if (glyph->PackId == ImFontAtlasRectId_Invalid)
+        return false;
+    ImTextureRect* r = ImFontAtlasPackGetRect(atlas, glyph->PackId);
+    const float scale = baked->Size / src->SizePixels;
+    glyph->X0 = IM_ROUND(src->GlyphOffset.x * scale) + slot->bitmap_left;
+    glyph->Y0 = IM_ROUND(baked->Ascent + src->GlyphOffset.y * scale) - slot->bitmap_top;
+    glyph->X1 = glyph->X0 + bitmap.width;
+    glyph->Y1 = glyph->Y0 + bitmap.rows;
+    glyph->Visible = true;
+    ImFontAtlasBakedSetFontGlyphBitmap(atlas, baked, src, glyph, r, bitmap.buffer, ImTextureFormat_Alpha8, bitmap.pitch);
+    return true;
+}
+
 static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfig* src, ImFontBaked* baked, void* loader_data_for_baked_src, ImWchar codepoint, ImFontGlyph* out_glyph, float* out_advance_x)
 {
     ImGui_ImplMsdfgen_FontSrcData* bd_font = (ImGui_ImplMsdfgen_FontSrcData*)src->FontLoaderData;
@@ -417,11 +456,7 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
             auto it = bd_font->GlyphMap->find((uint32_t)codepoint);
             if (it == bd_font->GlyphMap->end())
                 return false;
-            const float adv = it->second->advance;
-            if (bd_font->Atlas != nullptr && bd_font->Atlas->size > 0.0f)
-                *out_advance_x = adv * (bd_baked->EmToLayoutPx / bd_font->Atlas->size);
-            else
-                *out_advance_x = adv * bd_baked->EmToLayoutPx;
+            *out_advance_x = it->second->advance * (bd_baked->EmToLayoutPx * bd_font->AtlasUnitsToEm);
             return true;
         }
         if (!bd_font->Font)
@@ -431,6 +466,9 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
         *out_advance_x *= bd_baked->EmToLayoutPx;
         return true;
     }
+
+    if (IsHintedSize(baked->Size) && (baked->OwnerFont->Sources[0]->FontLoaderFlags & ImGuiMsdfgenFlags_HintSmallText))
+        return LoadHintedGlyph(atlas, src, baked, bd_font->HintFace, bd_baked->EmToLayoutPx, codepoint, out_glyph);
 
     GlyphInfo info{};
     const uint8_t* src_pixels = nullptr;
@@ -456,9 +494,7 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
         info.pr = g->planeBoundsRight;
         info.pb = g->planeBoundsBottom;
         info.pt = g->planeBoundsTop;
-        ImGui_ImplMsdfgen_ScaleGlyphInfo_GlyphMap(&info, bd_baked->EmToLayoutPx, bd_font->Atlas);
-
-
+        ScaleGlyphInfo(&info, bd_baked->EmToLayoutPx * bd_font->AtlasUnitsToEm);
 
         if (bd_font->Atlas != nullptr && bd_font->Atlas->size > 0.0f &&
             bd_font->Atlas->distanceRange > 0 && bd_font->Atlas->distanceRangeMiddle == 0)
@@ -488,7 +524,8 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
             return false;
         info = rinfo;
         IM_ASSERT(rw == info.Width && rh == info.Height);
-        ImGui_ImplMsdfgen_ScaleGlyphInfo_LiveRaster(&info, bd_baked->EmToLayoutPx, sdf_raster_em);
+        const float units_to_em = PlaneUnitsToEm(info.pr - info.pl, info.pt - info.pb, rw, rh, sdf_raster_em);
+        ScaleGlyphInfo(&info, bd_baked->EmToLayoutPx * units_to_em);
 
         if (out_pixels == nullptr || info.Width <= 0 || info.Height <= 0)
         {
@@ -533,7 +570,6 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
     ImTextureRect* r = ImFontAtlasPackGetRect(atlas, pack_id);
 
     // Quad in layout pixels (same structure as imgui_freetype FontBakedLoadGlyph: font_off_* + glyph_off_*).
-    // Plane bounds (pl,pr,pt,pb) are in the same scaled space as the packed SDF quad; use them for X/Y — do not
     // replace extents with pixel w/h, which can disagree with plane units after ScaleGlyphInfo_* and stretch the UV quad.
     const float ref_size = baked->OwnerFont->Sources[0]->SizePixels;
     const float offsets_scale = (ref_size != 0.0f) ? (baked->Size / ref_size) : 1.0f;
@@ -550,8 +586,6 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
     out_glyph->Visible = true;
     out_glyph->Colored = false;
     out_glyph->SdfPixelRange = sdf_pixel_range;
-
-
     out_glyph->AtlasUvInset = 0.5f;
     out_glyph->PackId = pack_id;
 
@@ -572,6 +606,33 @@ static bool ImGui_ImplMsdfgen_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontConfi
         atlas->TexPixelsUseColors = true;
     }
     return true;
+}
+
+ImFontBaked* GetHintedGlyphs(ImFontBaked* sdf_baked, float size)
+{
+    ImFont* font = sdf_baked->OwnerFont;
+    ImFontAtlas* atlas = font->OwnerAtlas;
+    if (!IsHintedSize(size) || sdf_baked->RasterizerDensity != 1.0f || atlas->Locked ||
+        (font->Flags & (ImFontFlags_LockBakedSizes | ImFontFlags_NoLoadGlyphs)) || font->Sources.empty())
+        return nullptr;
+    ImFontConfig* src = font->Sources[0];
+    const ImFontLoader* loader = src->FontLoader ? src->FontLoader : atlas->FontLoader;
+    if (!(src->FontLoaderFlags & ImGuiMsdfgenFlags_HintSmallText) || src->FontPixels || !src->FontLoaderData ||
+        !loader || loader->FontBakedLoadGlyph != ImGui_ImplMsdfgen_FontBakedLoadGlyph)
+        return nullptr;
+    ImGui_ImplMsdfgen_FontSrcData* data = (ImGui_ImplMsdfgen_FontSrcData*)src->FontLoaderData;
+    if (!data->HintInitAttempted)
+    {
+        data->HintInitAttempted = true;
+        if (!FT_Init_FreeType(&data->HintLibrary))
+            FT_New_Memory_Face(data->HintLibrary, (const FT_Byte*)src->FontData, src->FontDataSize, src->FontNo, &data->HintFace);
+    }
+    if (!data->HintFace)
+        return nullptr;
+    ImFontBaked* hinted = ImFontAtlasBakedGetOrAdd(atlas, font, size, 1.0f);
+    if (hinted)
+        hinted->LastUsedFrame = atlas->Builder->FrameCount;
+    return hinted;
 }
 
 const ImFontLoader* GetFontLoader()

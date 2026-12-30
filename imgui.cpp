@@ -4025,10 +4025,7 @@ void ImGui::RenderTextEllipsis(ImDrawList* draw_list, const ImVec2& pos_min, con
         const float font_scale = draw_list->_Data->FontScale;
         const char* text_end_ellipsis = NULL;
         ImFontBaked* baked = font->GetFontBaked(font_size);
-        float ellipsis_width = baked->GetCharAdvance(font->EllipsisChar) * font_scale;
-        const bool sdf = ImGui::GetIO().BackendFlags & ImGuiBackendFlags_SignedDistanceFonts;
-        const float xy_padding = sdf ? float(IMGUI_SDF_PADDING) : 0.0f;
-        ellipsis_width = ellipsis_width - 2*xy_padding;
+        const float ellipsis_width = baked->GetCharAdvance(font->EllipsisChar) * font_scale;
 
         // We can now claim the space between pos_max.x and ellipsis_max.x
         const float text_avail_width = ImMax((ImMax(pos_max.x, ellipsis_max_x) - ellipsis_width) - pos_min.x, 1.0f);
