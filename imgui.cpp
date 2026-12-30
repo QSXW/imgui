@@ -7576,7 +7576,10 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
                 // one smaller to avoid rendering artifacts in anti-aliasing.
                 const float window_border_size_smaller = ImMax(0.0f, window_border_size-1);
                 ImVec2 border = ImVec2(window_border_size_smaller, window_border_size_smaller);
-                bg_draw_list->AddRectFilled(window->Pos - border, window->Pos + window->Size + border, bg_col, window_rounding + window_border_size_smaller, 0, (flags & ImGuiWindowFlags_Modal) || (flags & ImGuiWindowFlags_ChildWindow) ? 0 : g.Style.WindowShadowSize, GetColorU32(ImGuiCol_WindowShadowStart), GetColorU32(ImGuiCol_WindowShadowEnd));
+                // Submenus are child windows for input, but float above their parent like other popups.
+                const bool embedded_child = (flags & ImGuiWindowFlags_ChildWindow) && !(flags & ImGuiWindowFlags_ChildMenu);
+                const float shadow_size = (flags & ImGuiWindowFlags_Modal) || embedded_child ? 0.0f : g.Style.WindowShadowSize;
+                bg_draw_list->AddRectFilled(window->Pos - border, window->Pos + window->Size + border, bg_col, window_rounding + window_border_size_smaller, 0, shadow_size, GetColorU32(ImGuiCol_WindowShadowStart), GetColorU32(ImGuiCol_WindowShadowEnd));
 
                 if (window->DockIsActive)
                     bg_draw_list->ChannelsSetCurrent(DOCKING_HOST_DRAW_CHANNEL_FG);
@@ -8116,7 +8119,7 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         // LOCK BORDER SIZE AND PADDING FOR THE FRAME (so that altering them doesn't cause inconsistencies)
         // We read Style data after the call to UpdateSelectWindowViewport() which might be swapping the style.
 
-        if (!window->DockIsActive && (flags & ImGuiWindowFlags_ChildWindow))
+        if (!window->DockIsActive && (flags & ImGuiWindowFlags_ChildWindow) && !(flags & ImGuiWindowFlags_ChildMenu))
             window->WindowBorderSize = style.ChildBorderSize;
         else
             window->WindowBorderSize = ((flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip)) && !(flags & ImGuiWindowFlags_Modal)) ? style.PopupBorderSize : style.WindowBorderSize;
